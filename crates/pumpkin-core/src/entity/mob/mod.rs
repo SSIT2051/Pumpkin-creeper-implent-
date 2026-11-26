@@ -2134,6 +2134,12 @@ pub trait Mob: EntityBase + Send + Sync {
         true
     }
 
+    fn get_max_fall_distance(&self) -> i32 {
+        self.get_mob_entity()
+            .living_entity
+            .get_comfortable_fall_distance(0.0)
+    }
+
     fn ignores_block_triggers(&self) -> bool {
         false
     }
@@ -2978,6 +2984,10 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
     fn get_mob(&self) -> Option<&dyn Mob> {
         Some(self)
+    }
+
+    fn get_max_fall_distance(&self) -> i32 {
+        Mob::get_max_fall_distance(self)
     }
 
     fn is_pushable(&self) -> bool {

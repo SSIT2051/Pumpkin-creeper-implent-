@@ -4,6 +4,7 @@ use std::sync::atomic::Ordering;
 
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
+use crate::entity::EntityBase;
 use crate::entity::ai::pathfinder::{
     node::{Node, PATH_TYPE_COUNT, PathType, Target},
     pathfinding_context::PathfindingContext,
@@ -66,6 +67,7 @@ impl MobData {
         data.is_in_water = entity.is_in_water();
         data.min_y = world.get_bottom_y();
         data.sea_level = world.sea_level;
+        data.max_fall_distance = entity.get_max_fall_distance() as f32;
         data
     }
 

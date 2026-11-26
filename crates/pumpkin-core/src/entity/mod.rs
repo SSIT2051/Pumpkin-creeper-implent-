@@ -462,6 +462,10 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         None
     }
 
+    fn get_max_fall_distance(&self) -> i32 {
+        3
+    }
+
     fn has_container_inventory(&self) -> bool {
         false
     }

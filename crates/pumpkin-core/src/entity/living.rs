@@ -2736,6 +2736,10 @@ impl LivingEntity {
         .floor() as i32
     }
 
+    pub fn get_comfortable_fall_distance(&self, allowed_damage: f32) -> i32 {
+        (allowed_damage + 3.0).floor() as i32
+    }
+
     pub fn propagate_fall_to_passengers(&self, fall_distance: f32, damage_modifier: f32) {
         let passengers = self
             .entity
@@ -2946,23 +2950,28 @@ impl LivingEntity {
             self.broadcast_death_message(&*dyn_self, damage_type, source, cause);
 
             // Trigger on_mob_death for active status effects
-            let active_effects_vec: Vec<_> = {
-                let effects = self
-                    .active_effects
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                effects
-                    .values()
-                    .map(|e| (e.effect_type, e.amplifier))
-                    .collect()
-            };
-            for (effect_type, amplifier) in active_effects_vec {
-                if let Some(mob_effect) = crate::entity::effect::get_mob_effect(effect_type) {
-                    mob_effect.on_mob_death(self, amplifier, &damage_type);
-                }
-            }
+            self.trigger_on_death_mob_effects(&damage_type);
 
             self.reset_effects_and_attributes();
+        }
+    }
+
+    /// Triggers `on_mob_death` for all active status effects.
+    pub fn trigger_on_death_mob_effects(&self, damage_type: &DamageType) {
+        let active_effects_vec: Vec<_> = {
+            let effects = self
+                .active_effects
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            effects
+                .values()
+                .map(|e| (e.effect_type, e.amplifier))
+                .collect()
+        };
+        for (effect_type, amplifier) in active_effects_vec {
+            if let Some(mob_effect) = crate::entity::effect::get_mob_effect(effect_type) {
+                mob_effect.on_mob_death(self, amplifier, damage_type);
+            }
         }
     }
 

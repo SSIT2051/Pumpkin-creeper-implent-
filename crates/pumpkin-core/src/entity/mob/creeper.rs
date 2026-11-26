@@ -33,6 +33,13 @@ use crate::entity::{
 const DEFAULT_FUSE_TIME: i32 = 30;
 const DEFAULT_EXPLOSION_RADIUS: i32 = 3;
 
+const CREEPER_CLOUD_DURATION: i32 = 300;
+const CREEPER_CLOUD_RADIUS: f32 = 2.5;
+const CREEPER_CLOUD_REAPPLICATION_DELAY: i32 = 20;
+const CREEPER_CLOUD_WAIT_TIME: i32 = 10;
+const CREEPER_CLOUD_RADIUS_ON_USE: f32 = -0.5;
+const CREEPER_PRIMED_PITCH: f32 = 0.5;
+
 const CREEPER_FLEES: &[Flee] = &[
     Flee::new(3, TargetMatch::Type(&EntityType::OCELOT), 6.0, 1.0, 1.2),
     Flee::new(3, TargetMatch::Type(&EntityType::CAT), 6.0, 1.0, 1.2),
@@ -114,7 +121,14 @@ impl CreeperEntity {
         let living = &self.mob_entity.living_entity;
         let entity = &living.entity;
 
-        let effects: Vec<(&'static pumpkin_data::effect::StatusEffect, i32, u8, bool, bool, bool)> = {
+        let effects: Vec<(
+            &'static pumpkin_data::effect::StatusEffect,
+            i32,
+            u8,
+            bool,
+            bool,
+            bool,
+        )> = {
             let map = living
                 .active_effects
                 .lock()
@@ -151,11 +165,11 @@ impl CreeperEntity {
             cloud_entity,
             ItemStack::new(0, &Item::GLASS_BOTTLE),
             effects,
-            300,
-            2.5,
-            20,
-            10,
-            -0.5,
+            CREEPER_CLOUD_DURATION,
+            CREEPER_CLOUD_RADIUS,
+            CREEPER_CLOUD_REAPPLICATION_DELAY,
+            CREEPER_CLOUD_WAIT_TIME,
+            CREEPER_CLOUD_RADIUS_ON_USE,
             0,
         );
 
@@ -185,6 +199,10 @@ impl CreeperEntity {
         );
 
         self.spawn_lingering_cloud();
+
+        self.mob_entity
+            .living_entity
+            .trigger_on_death_mob_effects(&pumpkin_data::damage::DamageType::EXPLOSION);
 
         entity.remove();
     }
@@ -235,11 +253,10 @@ impl Mob for CreeperEntity {
             self.explosion_radius
                 .store(i32::from(radius), Ordering::Relaxed);
         }
-        if let Some(ignited) = nbt.get_bool("ignited") {
-            if ignited {
-                self.set_ignited(true);
-                self.set_fuse_speed(1);
-            }
+        if let Some(ignited) = nbt.get_bool("ignited")
+            && ignited
+        {
+            self.set_ignited(true);
         }
     }
 
@@ -262,11 +279,7 @@ impl Mob for CreeperEntity {
         Some(meta)
     }
 
-    fn mob_on_lightning_strike(
-        &self,
-        caller: &dyn EntityBase,
-        lightning: &LightningBoltEntity,
-    ) {
+    fn mob_on_lightning_strike(&self, caller: &dyn EntityBase, lightning: &LightningBoltEntity) {
         self.charged.store(true, Ordering::Relaxed);
         self.mob_entity
             .living_entity
@@ -303,7 +316,7 @@ impl Mob for CreeperEntity {
                 SoundCategory::Hostile,
                 &pos,
                 1.0,
-                0.5,
+                CREEPER_PRIMED_PITCH,
             );
 
             world.emit_game_event_with_context(
@@ -356,7 +369,7 @@ impl Mob for CreeperEntity {
         self.set_ignited(true);
 
         if player.gamemode.load() != pumpkin_util::GameMode::Creative {
-            if item_stack.item.is_damageable() {
+            if item_stack.is_damageable() {
                 let _ = item_stack.damage_item(1);
             } else {
                 let _ = item_stack.split(1);
@@ -370,18 +383,51 @@ impl Mob for CreeperEntity {
         true
     }
 
+    fn get_max_fall_distance(&self) -> i32 {
+        let target = self.mob_entity.get_target();
+        if target.is_none() {
+            return self
+                .mob_entity
+                .living_entity
+                .get_comfortable_fall_distance(0.0);
+        }
+        let health = self.mob_entity.living_entity.health.load();
+        self.mob_entity
+            .living_entity
+            .get_comfortable_fall_distance(health - 1.0)
+    }
+
+    fn apply_mob_target(&self, target: Option<Arc<dyn EntityBase>>) {
+        if let Some(ref target) = target
+            && target.get_entity().entity_type.id == EntityType::GOAT.id
+        {
+            return;
+        }
+        self.get_mob_entity().set_target(target);
+    }
+
     fn killed_entity(&self, killed: &dyn EntityBase) -> bool {
-        if self.charged.load(Ordering::Relaxed) && !self.dropped_skulls.load(Ordering::Relaxed) {
-            self.dropped_skulls.store(true, Ordering::Relaxed);
+        if self.charged.load(Ordering::Relaxed)
+            && !self.dropped_skulls.load(Ordering::Relaxed)
+            && Mob::should_drop_loot(self)
+        {
             let world = self.mob_entity.living_entity.entity.world.load();
             if let Some(loot_table) = world.get_loot_table("minecraft:charged_creeper/root") {
                 let seed = rand::random::<i64>();
                 let pos = killed.get_entity().block_pos.load();
-                let params = crate::world::loot::LootContextParameters::default();
-                for stack in
-                    crate::world::loot::generate_loot_from_handle(&loot_table, seed, &params)
-                {
-                    world.drop_stack(&pos, stack);
+                let params = crate::world::loot::LootContextParameters {
+                    world: Some(world.as_ref()),
+                    this_entity: Some(killed),
+                    position: Some(killed.get_entity().pos.load()),
+                    ..Default::default()
+                };
+                let stacks =
+                    crate::world::loot::generate_loot_from_handle(&loot_table, seed, &params);
+                if !stacks.is_empty() {
+                    self.dropped_skulls.store(true, Ordering::Relaxed);
+                    for stack in stacks {
+                        world.drop_stack(&pos, stack);
+                    }
                 }
             }
         }
@@ -436,10 +482,6 @@ impl CreeperEntity {
         let old_swell = self.last_fuse_time.load(Ordering::Relaxed) as f32;
         let swell = self.current_fuse_time.load(Ordering::Relaxed) as f32;
         let max_swell = self.fuse_time.load(Ordering::Relaxed) as f32;
-
-        if max_swell <= 2.0 {
-            return 1.0;
-        }
 
         lerp(partial_tick, old_swell, swell) / (max_swell - 2.0)
     }
